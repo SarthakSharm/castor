@@ -88,6 +88,7 @@ class DefaultTuplesDownloadServiceTest {
 
     assertEquals(FAILED_RETRIEVING_TUPLES_EXCEPTION_MSG, actualCse.getMessage());
     assertEquals(expectedCause, actualCse.getCause());
+    verify(reservationCachingServiceMock).forgetReservation(resultingReservationId);
   }
 
   @SneakyThrows

@@ -1,0 +1,8 @@
+cd ~/frag-castor/castor
+./mvnw clean install -Dskip.tests=true -Ddockerfile.skip=true
+
+cd ~/frag-castor/castor/castor-service
+docker build -t castor-service:0.3.0 .
+
+cd ~/frag-castor/castor
+./mvnw clean install -Dskip.tests=true -Ddockerfile.skip=false

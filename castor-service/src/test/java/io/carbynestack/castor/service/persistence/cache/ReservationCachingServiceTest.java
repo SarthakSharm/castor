@@ -61,12 +61,14 @@ class ReservationCachingServiceTest {
 
   private final String testCacheName = "testCache";
   private final String testCachePrefix = CacheKeyPrefix.simple().compute(testCacheName);
+  private final long testReservationTtlSeconds = 300L;
 
   private ReservationCachingService reservationCachingService;
 
   @BeforeEach
   public void setUp() {
     when(castorCachePropertiesMock.getReservationStore()).thenReturn(testCacheName);
+    when(castorCachePropertiesMock.getReservationTtlSeconds()).thenReturn(testReservationTtlSeconds);
     if (reservationCachingService == null) {
       this.reservationCachingService =
           new ReservationCachingService(
@@ -99,7 +101,8 @@ class ReservationCachingServiceTest {
 
     reservationCachingService.keepReservation(reservationMock);
 
-    verify(valueOperationsMock).set(testCachePrefix + reservationId, reservationMock);
+    verify(valueOperationsMock)
+        .set(testCachePrefix + reservationId, reservationMock, testReservationTtlSeconds, TimeUnit.SECONDS);
     verify(consumptionCachingServiceMock)
         .keepConsumption(anyLong(), eq(tupleType), eq(consumption));
   }
@@ -120,7 +123,7 @@ class ReservationCachingServiceTest {
 
     assertEquals(
         String.format(RESERVATION_CONFLICT_EXCEPTION_MSG, reservationId), actualCse.getMessage());
-    verify(valueOperationsMock, never()).set(anyString(), any(Reservation.class));
+    verify(valueOperationsMock, never()).set(anyString(), any(Reservation.class), anyLong(), any(TimeUnit.class));
     verify(consumptionCachingServiceMock, never())
         .keepConsumption(anyLong(), any(TupleType.class), anyLong());
   }
@@ -154,7 +157,8 @@ class ReservationCachingServiceTest {
 
     reservationCachingService.updateReservation(reservationId, newStatus);
 
-    verify(valueOperationsMock).set(testCachePrefix + reservationId, reservationMock);
+    verify(valueOperationsMock)
+        .set(testCachePrefix + reservationId, reservationMock, testReservationTtlSeconds, TimeUnit.SECONDS);
     verify(reservationMock).setStatus(newStatus);
   }
 
@@ -290,6 +294,8 @@ class ReservationCachingServiceTest {
         .thenReturn(reservationFutureMock);
     when(reservationFutureMock.get(reservationTimeout, TimeUnit.MILLISECONDS))
         .thenThrow(new InterruptedException("expected"));
+    when(redisTemplateMock.opsForValue()).thenReturn(valueOperationsMock);
+    when(valueOperationsMock.get(testCachePrefix + reservationId)).thenReturn(null);
 
     CastorServiceException actualCse =
         assertThrows(
@@ -300,6 +306,41 @@ class ReservationCachingServiceTest {
     assertEquals(
         String.format(NO_RELEASED_TUPLE_RESERVATION_EXCEPTION_MSG, reservationId),
         actualCse.getMessage());
+    verify(redisTemplateMock, never()).delete(anyString());
+  }
+
+  @Test
+  void
+      givenStaleLockedReservationAfterTimeout_whenGetReservationWithRetry_thenCleanUpAndThrow()
+          throws ExecutionException, InterruptedException, TimeoutException {
+    String reservationId = "testReservationId";
+    TupleType tupleType = MULTIPLICATION_TRIPLE_GFP;
+    long tupleCount = 42;
+    long retryDelay = 5;
+    long reservationTimeout = 0;
+    Reservation staleReservationMock = mock(Reservation.class);
+    Future<Reservation> reservationFutureMock = mock(Future.class);
+
+    when(castorSlaveServicePropertiesMock.getRetryDelay()).thenReturn(retryDelay);
+    when(castorSlaveServicePropertiesMock.getWaitForReservationTimeout())
+        .thenReturn(reservationTimeout);
+    when(executorServiceMock.submit(any(WaitForReservationCallable.class)))
+        .thenReturn(reservationFutureMock);
+    when(reservationFutureMock.get(reservationTimeout, TimeUnit.MILLISECONDS))
+        .thenThrow(new TimeoutException("expected"));
+    when(redisTemplateMock.opsForValue()).thenReturn(valueOperationsMock);
+    when(valueOperationsMock.get(testCachePrefix + reservationId)).thenReturn(staleReservationMock);
+
+    CastorServiceException actualCse =
+        assertThrows(
+            CastorServiceException.class,
+            () ->
+                reservationCachingService.getReservationWithRetry(
+                    reservationId, tupleType, tupleCount));
+    assertEquals(
+        String.format(NO_RELEASED_TUPLE_RESERVATION_EXCEPTION_MSG, reservationId),
+        actualCse.getMessage());
+    verify(redisTemplateMock).delete(testCachePrefix + reservationId);
   }
 
   @Test

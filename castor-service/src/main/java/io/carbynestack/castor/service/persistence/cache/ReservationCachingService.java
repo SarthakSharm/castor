@@ -56,6 +56,7 @@ public class ReservationCachingService {
   private final RedisTemplate<String, Object> redisTemplate;
   private final TupleChunkFragmentStorageService tupleChunkFragmentStorageService;
   private final String cachePrefix;
+  private final long reservationTtlSeconds;
   private final CastorSlaveServiceProperties slaveServiceProperties;
   private final Optional<CastorInterVcpClient> castorInterVcpClientOptional;
   private final Optional<DedicatedTransactionService> dedicatedTransactionServiceOptional;
@@ -75,6 +76,7 @@ public class ReservationCachingService {
     this.redisTemplate = redisTemplate;
     this.tupleChunkFragmentStorageService = tupleChunkFragmentStorageService;
     this.cachePrefix = CacheKeyPrefix.simple().compute(castorCacheProperties.getReservationStore());
+    this.reservationTtlSeconds = castorCacheProperties.getReservationTtlSeconds();
     this.slaveServiceProperties = slaveServiceProperties;
     this.castorInterVcpClientOptional = castorInterVcpClientOptional;
     this.dedicatedTransactionServiceOptional = dedicatedTransactionServiceOptional;
@@ -95,7 +97,11 @@ public class ReservationCachingService {
     log.debug("persisting reservation {}", reservation);
     ValueOperations<String, Object> ops = redisTemplate.opsForValue();
     if (ops.get(cachePrefix + reservation.getReservationId()) == null) {
-      ops.set(cachePrefix + reservation.getReservationId(), reservation);
+      ops.set(
+          cachePrefix + reservation.getReservationId(),
+          reservation,
+          reservationTtlSeconds,
+          TimeUnit.SECONDS);
       log.debug("put in database at {}", cachePrefix + reservation.getReservationId());
       applyConsumption(reservation);
       log.debug("consumption emitted");
@@ -121,7 +127,11 @@ public class ReservationCachingService {
     log.debug("persisting reservation {}", reservation);
     ValueOperations<String, Object> ops = redisTemplate.opsForValue();
     if (ops.get(cachePrefix + reservation.getReservationId()) == null) {
-      ops.set(cachePrefix + reservation.getReservationId(), reservation);
+      ops.set(
+          cachePrefix + reservation.getReservationId(),
+          reservation,
+          reservationTtlSeconds,
+          TimeUnit.SECONDS);
       log.debug("put in database at {}", cachePrefix + reservation.getReservationId());
       log.debug("Apply reservation {}", reservation);
       for (ReservationElement re : reservation.getReservations()) {
@@ -173,7 +183,11 @@ public class ReservationCachingService {
     Reservation reservation = (value != null) ? (Reservation) value : null;
     if (reservation != null) {
       reservation.setStatus(status);
-      ops.set(cachePrefix + reservation.getReservationId(), reservation);
+      ops.set(
+          cachePrefix + reservation.getReservationId(),
+          reservation,
+          reservationTtlSeconds,
+          TimeUnit.SECONDS);
       log.debug("reservation updated");
     } else {
       throw new CastorServiceException(
@@ -264,6 +278,15 @@ public class ReservationCachingService {
       waitForReservationCallable.cancel();
     }
     if (reservation == null) {
+      // Proactively remove any stale LOCKED reservation so the next retry can succeed without
+      // requiring manual Redis intervention.
+      ValueOperations<String, Object> ops = redisTemplate.opsForValue();
+      if (ops.get(cachePrefix + reservationId) != null) {
+        log.warn(
+            "Removing stale locked reservation {} after timeout to allow future retries",
+            reservationId);
+        forgetReservation(reservationId);
+      }
       throw new CastorServiceException(
           String.format(NO_RELEASED_TUPLE_RESERVATION_EXCEPTION_MSG, reservationId));
     }

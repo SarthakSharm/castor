@@ -73,9 +73,13 @@ public class DefaultTuplesDownloadService implements TuplesDownloadService {
       reservation =
           reservationCachingService.getReservationWithRetry(reservationId, tupleType, count);
     }
-    TupleList<T, F> result = consumeReservation(tupleCls, field, reservation);
-    deleteReservedFragments(reservation);
-    reservationCachingService.forgetReservation(reservationId);
+    TupleList<T, F> result;
+    try {
+      result = consumeReservation(tupleCls, field, reservation);
+      deleteReservedFragments(reservation);
+    } finally {
+      reservationCachingService.forgetReservation(reservationId);
+    }
     return result;
   }
 

@@ -27,6 +27,7 @@ public class CastorCacheProperties {
 
   private long telemetryInterval;
   private long telemetryTtl;
+  private long reservationTtlSeconds;
 
   private String host;
   private int port;
